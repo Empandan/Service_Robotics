@@ -11,13 +11,14 @@ uint16_t sensorValues[SensorCount];
 // Set to false if sensor 1 is on the robot's right side
 const bool SENSOR_1_ON_LEFT = false;
 
-const int BASE_SPEED = 130;
+const int BASE_SPEED = 100;
 const float KP = 0.04;
 const float KD = 0.2;
 
 const int SWEEP_SPEED = 100;
+const int PIVOT_SPEED = 100;
+const float PIVOT_MAX_DEG = 120;
 const uint16_t LINE_SEEN = 300;
-const unsigned long LINE_LOST_MS = 300;
 const unsigned long RUN_MS = 30000;
 const unsigned long SWEEP_TIMEOUT_MS = 5000;
 
@@ -45,9 +46,30 @@ bool lineSeen() {
     return false;
 }
 
+long degreesToCounts(float degrees) {
+    return degrees / 360.0 * PI * WHEEL_SPACING_MM * COUNTS_PER_MM;
+}
+
+// Turns on the spot towards the side the line was last seen until it is
+// found again. Returns false if it turned PIVOT_MAX_DEG without finding it.
+bool findLine(int lastError) {
+    int dir = lastError < 0 ? 1 : -1;
+    long limit = degreesToCounts(PIVOT_MAX_DEG);
+    resetCounts();
+    setMotors(-dir * PIVOT_SPEED, dir * PIVOT_SPEED);
+
+    long l = 0, r = 0;
+    while ((abs(l) + abs(r)) / 2 < limit) {
+        qtr.readLineBlack(sensorValues);
+        if (lineSeen()) return true;
+        readCounts(l, r);
+    }
+    stopMotors();
+    return false;
+}
+
 void followLine() {
     unsigned long start = millis();
-    unsigned long lastSeen = millis();
     unsigned long lastPrint = 0;
     int lastError = 0;
 
@@ -58,11 +80,13 @@ void followLine() {
         }
 
         uint16_t position = qtr.readLineBlack(sensorValues);
-        if (lineSeen()) {
-            lastSeen = millis();
-        } else if (millis() - lastSeen > LINE_LOST_MS) {
-            stopReason = "line lost";
-            break;
+        if (!lineSeen()) {
+            Serial.println("line lost, searching");
+            if (!findLine(lastError)) {
+                stopReason = "line lost";
+                break;
+            }
+            continue;
         }
 
         // Negative error means the line is to the left

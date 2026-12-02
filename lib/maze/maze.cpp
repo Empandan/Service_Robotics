@@ -1,0 +1,301 @@
+#include "maze.h"
+
+const int MAP_LINES = 2 * MAZE_ROWS + 2;
+
+static uint8_t walls[MAZE_ROWS][MAZE_COLS];
+static int lineStart[MAP_LINES];
+static int lineLength[MAP_LINES];
+
+static char mapChar(int line, int x) {
+  if (line < 0 || line >= MAP_LINES || x < 0 || x >= lineLength[line]) return ' ';
+  return pgm_read_byte(&MAZE_MAP[lineStart[line] + x]);
+}
+
+// Map layout: line 2r holds row r, lines 2r - 1 and 2r + 1 its north and
+// south walls. Column c spans x = 4c - 1 (west wall) to 4c + 3 (east wall).
+static int cellX(int c) { return 4 * c + 1; }
+
+bool mazeLoad() {
+  int line = 0;
+  int i = 0;
+  lineStart[0] = 0;
+  while (true) {
+    char ch = pgm_read_byte(&MAZE_MAP[i]);
+    if (ch == '\0') break;
+    if (ch == '\n') {
+      lineLength[line] = i - lineStart[line];
+      line++;
+      if (line >= MAP_LINES) break;
+      lineStart[line] = i + 1;
+    }
+    i++;
+  }
+  if (line < MAP_LINES) return false;
+
+  for (int r = 1; r <= MAZE_ROWS; r++) {
+    for (int c = 1; c <= MAZE_COLS; c++) {
+      uint8_t w = 0;
+      if (mapChar(2 * r - 1, cellX(c)) == '-') w |= 1 << NORTH;
+      if (mapChar(2 * r, cellX(c) + 2) == '|') w |= 1 << EAST;
+      if (mapChar(2 * r + 1, cellX(c)) == '-') w |= 1 << SOUTH;
+      if (mapChar(2 * r, cellX(c) - 2) == '|') w |= 1 << WEST;
+      walls[r - 1][c - 1] = w;
+    }
+  }
+  return true;
+}
+
+static bool inside(int r, int c) {
+  return r >= 1 && r <= MAZE_ROWS && c >= 1 && c <= MAZE_COLS;
+}
+
+uint8_t wallsAt(int r, int c) {
+  if (!inside(r, c)) return 0xF;
+  return walls[r - 1][c - 1];
+}
+
+bool hasWall(int r, int c, uint8_t dir) {
+  return wallsAt(r, c) & (1 << dir);
+}
+
+bool neighbour(int r, int c, uint8_t dir, int *r2, int *c2) {
+  const int dr[] = {-1, 0, 1, 0};
+  const int dc[] = {0, 1, 0, -1};
+  *r2 = r + dr[dir];
+  *c2 = c + dc[dir];
+  return inside(*r2, *c2);
+}
+
+uint8_t turnHeading(uint8_t heading, char action) {
+  switch (action) {
+    case 'L': return (heading + 3) % 4;
+    case 'R': return (heading + 1) % 4;
+    case 'U': return (heading + 2) % 4;
+    default: return heading;
+  }
+}
+
+uint8_t openSides(int r, int c, uint8_t heading) {
+  uint8_t open = 0;
+  if (!hasWall(r, c, turnHeading(heading, 'L'))) open |= OPEN_LEFT;
+  if (!hasWall(r, c, heading)) open |= OPEN_STRAIGHT;
+  if (!hasWall(r, c, turnHeading(heading, 'R'))) open |= OPEN_RIGHT;
+  return open;
+}
+
+int freeAhead(int r, int c, uint8_t heading) {
+  int n = 0;
+  int r2, c2;
+  while (!hasWall(r, c, heading) && neighbour(r, c, heading, &r2, &c2)) {
+    r = r2;
+    c = c2;
+    n++;
+  }
+  return n;
+}
+
+static void printCell(int r, int c) {
+  Serial.print('r');
+  Serial.print(r);
+  Serial.print('c');
+  Serial.print(c);
+}
+
+bool mazeCheck() {
+  bool ok = true;
+  for (int r = 1; r <= MAZE_ROWS; r++) {
+    for (int c = 1; c <= MAZE_COLS; c++) {
+      uint8_t expected = pgm_read_byte(&EXPECTED_WALLS[r - 1][c - 1]);
+      if (wallsAt(r, c) != expected) {
+        Serial.print(F("wall mismatch at "));
+        printCell(r, c);
+        Serial.print(F(": map "));
+        Serial.print(wallsAt(r, c));
+        Serial.print(F(", expected "));
+        Serial.println(expected);
+        ok = false;
+      }
+
+      for (uint8_t d = NORTH; d <= WEST; d++) {
+        int r2, c2;
+        bool exit = r == START_ROW && c == START_COL && d == SOUTH;
+        if (neighbour(r, c, d, &r2, &c2)) {
+          if (hasWall(r, c, d) != hasWall(r2, c2, (d + 2) % 4)) {
+            Serial.print(F("wall seen from one side only at "));
+            printCell(r, c);
+            Serial.println();
+            ok = false;
+          }
+        } else if (!hasWall(r, c, d) && !exit) {
+          Serial.print(F("hole in the border at "));
+          printCell(r, c);
+          Serial.println();
+          ok = false;
+        }
+      }
+    }
+  }
+  return ok;
+}
+
+int routeLength() {
+  int n = 0;
+  while (pgm_read_byte(&ROUTE[4 * n]) != '\0') {
+    n++;
+    if (pgm_read_byte(&ROUTE[4 * n - 1]) == '\0') break;
+  }
+  return n;
+}
+
+RouteStep routeStep(int i) {
+  RouteStep s;
+  s.row = pgm_read_byte(&ROUTE[4 * i]) - '0';
+  s.col = pgm_read_byte(&ROUTE[4 * i + 1]) - '0';
+  s.action = pgm_read_byte(&ROUTE[4 * i + 2]);
+  return s;
+}
+
+bool routeCheck() {
+  int r = START_ROW;
+  int c = START_COL;
+  uint8_t heading = NORTH;
+  uint8_t visited[MAZE_ROWS] = {0};
+  int n = routeLength();
+
+  for (int i = 0; i < n; i++) {
+    RouteStep s = routeStep(i);
+    visited[r - 1] |= 1 << (c - 1);
+
+    if (s.row != r || s.col != c) {
+      Serial.print(F("route step "));
+      Serial.print(i);
+      Serial.print(F(" says "));
+      printCell(s.row, s.col);
+      Serial.print(F(" but the robot is at "));
+      printCell(r, c);
+      Serial.println();
+      return false;
+    }
+
+    if (s.action == 'X') {
+      if (i != n - 1) {
+        Serial.println(F("route has a stop before its end"));
+        return false;
+      }
+      break;
+    }
+
+    heading = turnHeading(heading, s.action);
+    int r2, c2;
+    if (hasWall(r, c, heading) || !neighbour(r, c, heading, &r2, &c2)) {
+      Serial.print(F("route step "));
+      Serial.print(i);
+      Serial.print(F(" drives into a wall at "));
+      printCell(r, c);
+      Serial.println();
+      return false;
+    }
+    r = r2;
+    c = c2;
+  }
+
+  if (routeStep(n - 1).action != 'X') {
+    Serial.println(F("route does not end with X"));
+    return false;
+  }
+
+  int count = 0;
+  for (int row = 0; row < MAZE_ROWS; row++) {
+    for (int col = 0; col < MAZE_COLS; col++) {
+      if (visited[row] & (1 << col)) count++;
+    }
+  }
+  Serial.print(F("route: "));
+  Serial.print(n - 1);
+  Serial.print(F(" moves, visits "));
+  Serial.print(count);
+  Serial.print(F(" of "));
+  Serial.print(MAZE_ROWS * MAZE_COLS);
+  Serial.println(F(" cells"));
+  return true;
+}
+
+void printMaze(int r, int c, uint8_t heading) {
+  const char markers[] = "^>v<";
+  for (int line = 0; line < MAP_LINES; line++) {
+    for (int x = 0; x < lineLength[line]; x++) {
+      if (line == 2 * r && x == cellX(c)) {
+        Serial.write(markers[heading]);
+      } else {
+        Serial.write(mapChar(line, x));
+      }
+    }
+    Serial.println();
+  }
+}
+
+bool isGap(int r, int c) {
+  for (int i = 0; i < GAP_COUNT; i++) {
+    if (GAP_CELLS[i][0] == r && GAP_CELLS[i][1] == c) return true;
+  }
+  return false;
+}
+
+static int countBits(uint8_t v) {
+  int n = 0;
+  while (v) {
+    n += v & 1;
+    v >>= 1;
+  }
+  return n;
+}
+
+int buildEvents(MazeEvent *events, int maxEvents) {
+  int r = START_ROW;
+  int c = START_COL;
+  uint8_t heading = NORTH;
+  int cells = 0;
+  int lastCorner = 0;
+  int count = 0;
+  int n = routeLength();
+
+  for (int i = 0; i < n && count < maxEvents; i++) {
+    RouteStep s = routeStep(i);
+    uint8_t open = openSides(r, c, heading);
+
+    EventType type;
+    bool isEvent = true;
+    if (i == 0) type = EV_START;
+    else if (s.action == 'X') type = EV_END;
+    else if (isGap(r, c)) type = EV_GAP;
+    else if (open == 0) type = EV_DEAD_END;
+    else if (s.action == 'U') type = EV_UTURN;
+    else if (countBits(open) >= 2) type = EV_JUNCTION;
+    else isEvent = false;
+
+    if (isEvent) {
+      MazeEvent &e = events[count++];
+      e.row = r;
+      e.col = c;
+      e.heading = heading;
+      e.open = open;
+      e.action = s.action;
+      e.cells = cells;
+      e.lastCorner = lastCorner;
+      e.type = type;
+      cells = 0;
+      lastCorner = 0;
+    } else if (s.action != 'S') {
+      lastCorner = cells;
+    }
+    if (s.action == 'X') break;
+
+    heading = turnHeading(heading, s.action);
+    int r2, c2;
+    neighbour(r, c, heading, &r2, &c2);
+    r = r2;
+    c = c2;
+    cells++;
+  }
+  return count;
+}

@@ -3,6 +3,18 @@
 const float KP = 1.0;
 const unsigned long TIMEOUT_MS = 10000;
 
+unsigned long moveSettleMs = 500;
+long lastMoveError = 0;
+
+// Moves slow down over their last SLOW_COUNTS so the robot does not coast past
+const long SLOW_COUNTS = 250;
+const int MIN_MOVE_SPEED = 80;
+
+// Turns keep going for a moment after the motors stop, by about the same
+// amount every time. Each turn stops this many counts early, and the amount
+// is corrected after every turn from what the encoders measured.
+long turnBias = 140;
+
 static volatile long leftCount = 0;
 static volatile long rightCount = 0;
 
@@ -73,13 +85,20 @@ static void move(int dirL, int dirR, long target, int speed) {
   long l = 0, r = 0;
   while ((dirL * l + dirR * r) / 2 < target && millis() - start < TIMEOUT_MS) {
     readCounts(l, r);
+    long remaining = target - (dirL * l + dirR * r) / 2;
+    int s = speed;
+    if (remaining < SLOW_COUNTS) {
+      s = max(MIN_MOVE_SPEED, (int)(speed * remaining / SLOW_COUNTS));
+    }
     int correction = KP * (dirL * l - dirR * r);
-    setMotors(dirL * constrain(speed - correction, 0, 255),
-              dirR * constrain(speed + correction, 0, 255));
+    setMotors(dirL * constrain(s - correction, 0, 255),
+              dirR * constrain(s + correction, 0, 255));
     delay(10);
   }
   stopMotors();
-  delay(500);
+  delay(moveSettleMs);
+  readCounts(l, r);
+  lastMoveError = (dirL * l + dirR * r) / 2 - target;
 }
 
 // On the spot, each wheel moves along a circle the size of the wheel spacing
@@ -95,10 +114,17 @@ void backward(float mm, int speed) {
   move(-1, -1, mm * COUNTS_PER_MM, speed);
 }
 
+static void turn(int dirL, int dirR, float degrees, int speed) {
+  long target = turnCounts(degrees);
+  move(dirL, dirR, max(target - turnBias, 0L), speed);
+  lastMoveError -= turnBias;
+  turnBias += lastMoveError / 2;
+}
+
 void turnLeft(float degrees, int speed) {
-  move(-1, 1, turnCounts(degrees), speed);
+  turn(-1, 1, degrees, speed);
 }
 
 void turnRight(float degrees, int speed) {
-  move(1, -1, turnCounts(degrees), speed);
+  turn(1, -1, degrees, speed);
 }

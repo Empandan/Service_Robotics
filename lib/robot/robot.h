@@ -20,6 +20,16 @@ const float COUNTS_PER_MM = COUNTS_PER_TURN / (PI * WHEEL_DIAMETER_MM);
 const int DRIVE_SPEED = 150;
 const int TURN_SPEED = 120;
 
+// Pause after each move so the robot comes to rest before the next one
+extern unsigned long moveSettleMs;
+
+// Counts past (positive) or short of (negative) the target after the last
+// move settled, per wheel on average
+extern long lastMoveError;
+
+// How many counts early turns stop to allow for the robot carrying on
+extern long turnBias;
+
 void robotBegin();
 
 // Positive speed = forward, negative = backward, range -255..255
