@@ -10,8 +10,18 @@ table from it at start-up.
   G = cell with no tape line.
 - `EXPECTED_WALLS` is a second copy of the walls as numbers. `mazeCheck()` compares
   the two, so a typo in the drawing shows up over Serial instead of on the track.
-- `ROUTE` is the planned full-coverage run: each entry is a cell and the action on
-  leaving it (S straight, L left, R right, U U-turn, X stop).
+- Routes: each entry is a cell and the action on leaving it (S straight, L left,
+  R right, U U-turn, X stop). Lower-case letters before the action are looks: stop,
+  turn to face `l` left, `r` right or `u` back, ping the ultrasonic sensor, then
+  carry on. `72rU` looks right from r7c2, then U-turns.
+  - `ROUTE_FULL` drives into every cell.
+  - `ROUTE_SEARCH` is the cylinder search. It drives through 38 cells and sees the
+    other 11 with the ultrasonic sensor.
+  - `ROUTE` picks the one the robot drives. Change it to compare them, or add your own.
+
+The robot pings ahead when it stops at an event, down each look side, and ahead
+again after turning. A reading clearly shorter than the distance to the wall on the
+map means a cylinder is in the way (see the `SONAR_*` constants in `maze_run.cpp`).
 
 Upload the `maze_check` environment (src/calibration) and open the Serial Monitor to run the checks
 on the board.

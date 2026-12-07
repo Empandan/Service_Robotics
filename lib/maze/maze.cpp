@@ -138,20 +138,58 @@ bool mazeCheck() {
   return ok;
 }
 
+// Route entries are separated by spaces and can differ in length:
+// row, column, any look letters, then the action.
+static bool isSpace(char ch) { return ch == ' ' || ch == '\n' || ch == '\t'; }
+
+// Position of the first character of entry i, or -1 if there is no entry i
+static int entryStart(int i) {
+  int n = -1;
+  bool inEntry = false;
+  for (int pos = 0;; pos++) {
+    char ch = pgm_read_byte(&ROUTE[pos]);
+    if (ch == '\0') return -1;
+    if (!isSpace(ch) && !inEntry) {
+      n++;
+      if (n == i) return pos;
+    }
+    inEntry = !isSpace(ch);
+  }
+}
+
 int routeLength() {
   int n = 0;
-  while (pgm_read_byte(&ROUTE[4 * n]) != '\0') {
-    n++;
-    if (pgm_read_byte(&ROUTE[4 * n - 1]) == '\0') break;
-  }
+  while (entryStart(n) >= 0) n++;
   return n;
 }
 
 RouteStep routeStep(int i) {
-  RouteStep s;
-  s.row = pgm_read_byte(&ROUTE[4 * i]) - '0';
-  s.col = pgm_read_byte(&ROUTE[4 * i + 1]) - '0';
-  s.action = pgm_read_byte(&ROUTE[4 * i + 2]);
+  RouteStep s = {0, 0, '?', 0};
+  int pos = entryStart(i);
+  if (pos < 0) return s;
+
+  char entry[8];
+  int len = 0;
+  while (true) {
+    char ch = pgm_read_byte(&ROUTE[pos + len]);
+    if (ch == '\0' || isSpace(ch)) break;
+    if (len == (int)sizeof(entry)) return s;
+    entry[len++] = ch;
+  }
+  if (len < 3) return s;
+
+  for (int k = 2; k < len - 1; k++) {
+    if (entry[k] == 'l') s.looks |= LOOK_LEFT;
+    else if (entry[k] == 'r') s.looks |= LOOK_RIGHT;
+    else if (entry[k] == 'u') s.looks |= LOOK_BACK;
+    else return s;
+  }
+  char action = entry[len - 1];
+  if (action != 'S' && action != 'L' && action != 'R' && action != 'U' && action != 'X') return s;
+
+  s.row = entry[0] - '0';
+  s.col = entry[1] - '0';
+  s.action = action;
   return s;
 }
 
@@ -161,10 +199,25 @@ bool routeCheck() {
   uint8_t heading = NORTH;
   uint8_t visited[MAZE_ROWS] = {0};
   int n = routeLength();
+  int lookCells = 0;
 
   for (int i = 0; i < n; i++) {
     RouteStep s = routeStep(i);
     visited[r - 1] |= 1 << (c - 1);
+
+    if (s.action == '?') {
+      Serial.print(F("route entry "));
+      Serial.print(i);
+      Serial.println(F(" is malformed (expected row, column, looks l/r/u, then S/L/R/U/X)"));
+      return false;
+    }
+    if (s.looks) {
+      if (i == 0) {
+        Serial.println(F("looks on the start cell are not supported"));
+        return false;
+      }
+      lookCells++;
+    }
 
     if (s.row != r || s.col != c) {
       Serial.print(F("route step "));
@@ -216,6 +269,8 @@ bool routeCheck() {
   Serial.print(count);
   Serial.print(F(" of "));
   Serial.print(MAZE_ROWS * MAZE_COLS);
+  Serial.print(F(" cells, looks from "));
+  Serial.print(lookCells);
   Serial.println(F(" cells"));
   return true;
 }
@@ -271,6 +326,7 @@ int buildEvents(MazeEvent *events, int maxEvents) {
     else if (open == 0) type = EV_DEAD_END;
     else if (s.action == 'U') type = EV_UTURN;
     else if (countBits(open) >= 2) type = EV_JUNCTION;
+    else if (s.looks) type = EV_LOOK;
     else isEvent = false;
 
     if (isEvent) {
@@ -283,6 +339,7 @@ int buildEvents(MazeEvent *events, int maxEvents) {
       e.cells = cells;
       e.lastCorner = lastCorner;
       e.type = type;
+      e.looks = s.looks;
       cells = 0;
       lastCorner = 0;
     } else if (s.action != 'S') {

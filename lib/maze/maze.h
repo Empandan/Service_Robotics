@@ -10,10 +10,17 @@ const uint8_t OPEN_LEFT = 1;
 const uint8_t OPEN_STRAIGHT = 2;
 const uint8_t OPEN_RIGHT = 4;
 
+// Looks on a cell: stop, turn to face that side, ping the ultrasonic sensor,
+// then carry on. Written l, r, u in the route.
+const uint8_t LOOK_LEFT = OPEN_LEFT;
+const uint8_t LOOK_RIGHT = OPEN_RIGHT;
+const uint8_t LOOK_BACK = 8;
+
 struct RouteStep {
   uint8_t row;
   uint8_t col;
-  char action;
+  char action;     // '?' if the route entry is malformed
+  uint8_t looks;   // LOOK_* bits
 };
 
 // Parses MAZE_MAP into the wall table. Returns false if the map is malformed.
@@ -42,13 +49,15 @@ void printMaze(int r, int c, uint8_t heading);
 
 bool isGap(int r, int c);
 
-enum EventType : uint8_t { EV_START, EV_JUNCTION, EV_UTURN, EV_DEAD_END, EV_GAP, EV_END };
+// EV_LOOK is a cell that is only an event because the route looks from it
+enum EventType : uint8_t { EV_START, EV_JUNCTION, EV_UTURN, EV_DEAD_END, EV_GAP, EV_END, EV_LOOK };
 
 // A cell on the route where the robot must do more than follow the line.
 // heading is the heading on arrival, open the sides open on arrival
 // (OPEN_* bits) and cells the number of cell moves since the previous event.
 // lastCorner is how many cells after the previous event the last corner
-// before this event is, or 0 if the stretch has no corner.
+// before this event is, or 0 if the stretch has no corner. looks holds the
+// LOOK_* bits of the sides to look down before leaving.
 struct MazeEvent {
   uint8_t row;
   uint8_t col;
@@ -58,6 +67,7 @@ struct MazeEvent {
   uint8_t cells;
   uint8_t lastCorner;
   EventType type;
+  uint8_t looks;
 };
 
 const int MAX_EVENTS = 32;
