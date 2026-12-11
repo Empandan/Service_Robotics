@@ -10,7 +10,7 @@ PlatformIO status bar before uploading.
   On a powerbank it drives the route; plugged into a computer it prints the
   log of the last run when the Serial Monitor is opened.
 - `src/calibration/`: test programs for each part (`motor_test`, `stop`,
-  `encoders`, `straight`, `square`, `line_sensor`, `ultrasonic`, `maze_check`).
+  `encoders`, `straight`, `spin`, `square`, `line_sensor`, `line_end`, `ultrasonic`, `pickup`, `carousel_link`, `maze_check`).
 - `src/archive/`: older programs kept for reference (`drive_line`).
 - `src/Algo/`: maze navigation class, work in progress.
 - `lib/robot/`: motor and encoder code, pins and wheel measurements.

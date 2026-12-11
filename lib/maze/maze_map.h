@@ -60,7 +60,7 @@ const char ROUTE_SEARCH[] PROGMEM =
     "63R 73L 74X";
 
 // The route the robot drives: ROUTE_FULL or ROUTE_SEARCH, or add your own above
-const char *const ROUTE = ROUTE_SEARCH;
+const char *const ROUTE = ROUTE_FULL;
 
 // Wall bits per cell, N = 1, E = 2, S = 4, W = 8. Used by mazeCheck()
 // to catch a mistake when the map above is edited.

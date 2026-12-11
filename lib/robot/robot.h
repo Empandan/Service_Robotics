@@ -7,14 +7,14 @@ const int L_BWD = 13;
 const int R_FWD = 5;
 const int R_BWD = 6;
 
-const int L_ENC_A = 1;
-const int L_ENC_B = 0;
+const int L_ENC_A = 0;
+const int L_ENC_B = 1;
 const int R_ENC_A = 7;
 const int R_ENC_B = 8;
 
 const float COUNTS_PER_TURN = 1920.0;
 const float WHEEL_DIAMETER_MM = 70.0;
-const float WHEEL_SPACING_MM = 156.5;
+const float WHEEL_SPACING_MM = 228.0;
 const float COUNTS_PER_MM = COUNTS_PER_TURN / (PI * WHEEL_DIAMETER_MM);
 
 const int DRIVE_SPEED = 150;

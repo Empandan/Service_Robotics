@@ -2,11 +2,19 @@
 #include "robot.h"
 
 void step(const char *name, int left, int right) {
-  Serial.println(name);
+  resetCounts();
   setMotors(left, right);
   delay(1000);
   stopMotors();
   delay(1000);
+
+  long l, r;
+  readCounts(l, r);
+  Serial.print(name);
+  Serial.print(F("   L: "));
+  Serial.print(l);
+  Serial.print(F("   R: "));
+  Serial.println(r);
 }
 
 void setup() {

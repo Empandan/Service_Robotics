@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <EEPROM.h>
 #include <QTRSensors.h>
+#include "carousel.h"
 #include "maze.h"
 #include "robot.h"
 #include "sonar.h"
@@ -12,22 +13,39 @@ const int MAX_EVENT = MAX_EVENTS;
 
 // Ultrasonic cylinder detection. Measure SONAR_AHEAD_MM on the robot: from
 // the wheel axle to the front of the sensor.
-const float SONAR_AHEAD_MM = 70.0;
+const float SONAR_AHEAD_MM = 127.5;
 // Readings are only trusted up to this distance. The search route sees
 // every cell within 3 cells of a ping, which needs about 1.2 m.
 const float SONAR_TRUST_MM = 1300.0;
 // A reading this much shorter than the wall on the map means something is
 // in the way
 const float DETECT_MARGIN_MM = 120.0;
-const float CYLINDER_RADIUS_MM = 25.0;
+const float CYLINDER_RADIUS_MM = 20.0;
 const int MAX_CYLINDERS = 3;
 
-const float SENSOR_TO_AXLE_MM = 63.0;
+// Pickup, distances from the wheel axle to the cylinder centre
+const float PICKUP_TURN_MM = 200;  // when spinning
+const float PICKUP_SEATED_MM = 115;  // in the carousel pocket
+// Cylinders always stand on a cell centre. While following, a reading this
+// close that puts something within PICKUP_SNAP_MM of a cell centre is one.
+const int PICKUP_SEE_MM = 300;
+const float PICKUP_SNAP_MM = 90;
+const unsigned long PING_EVERY_MS = 60;
+// No looking this close to a corner, the sonar may still face its wall
+const float CORNER_BLIND_BEFORE_MM = 150;
+const float CORNER_BLIND_AFTER_MM = 150;
+// Largest wheel difference between pings, as a share of the distance, that
+// still counts as driving straight
+const float STRAIGHT_SHARE = 0.2;
+
+const float SENSOR_TO_AXLE_MM = 111.5;
 // Search window around the expected trigger point. It grows with segment
 // length because corners make the measured distance come up short.
 const float WINDOW_MM = 150.0;
 const float WINDOW_PER_MM = 0.04;
 const float WINDOW_MAX_MM = 300.0;
+// The line is followed inside the corners, so each one shortens the stretch
+const float CORNER_CUT_MM = 70.0;
 // The window never opens before the sensor is this far past the last corner
 const float CORNER_MARGIN_MM = 60.0;
 const float GAP_CAP_MM = 450.0;
@@ -39,6 +57,9 @@ const int FAST_SPEED = 200;
 const int SLOW_SPEED = 130;
 const int GAP_SPEED = 120;
 const int TURN_SPEED_MAZE = 150;
+// Speed rises from START_SPEED by ACCEL per second after a stop
+const int START_SPEED = 90;
+const float ACCEL = 150.0;
 // Drop to SLOW_SPEED this far before the event's search window opens
 const float SLOW_DOWN_MM = 150.0;
 // A line end closer than this to the last event is not taken as the next
@@ -67,6 +88,8 @@ int eventCount = 0;
 float segmentOffset = 0;
 int lastError = 0;
 bool logMode = false;
+float rampSpeed = START_SPEED;
+unsigned long rampTime = 0;
 
 enum StopCode : uint8_t { STOP_NONE, STOP_MAP, STOP_LOST, STOP_PAST, STOP_GAP, STOP_MAX, STOP_DONE };
 const char *const STOP_TEXT[] = {
@@ -151,6 +174,31 @@ void printPing(const LogEntry &e) {
 }
 
 void printEntry(const LogEntry &e) {
+  if (e.action == 'c') {
+    Serial.println(F("    carousel did not answer"));
+    return;
+  }
+  if (e.action == 'x') {
+    Serial.print(F("all cylinders collected, heading for the exit from r"));
+    Serial.print(e.row);
+    Serial.print('c');
+    Serial.println(e.col);
+    return;
+  }
+  if (e.action == 'g') {
+    Serial.print(F("    PICKUP at r"));
+    Serial.print(e.row);
+    Serial.print('c');
+    Serial.print(e.col);
+    Serial.print(F(" before event "));
+    Serial.print(e.event);
+    Serial.print(F(": measured "));
+    Serial.print(e.measured);
+    Serial.print(F(" mm, cell centre on the map at "));
+    Serial.print(e.expected);
+    Serial.println(F(" mm"));
+    return;
+  }
   if (e.action == 'p') {
     printPing(e);
     return;
@@ -191,10 +239,11 @@ void printLog() {
     LogEntry e;
     EEPROM.get(LOG_HEADER + i * sizeof(LogEntry), e);
     printEntry(e);
-    if (e.action != 'p' || !e.turnError) continue;
+    int code = e.action == 'g' ? e.row * 10 + e.col : e.action == 'p' ? e.turnError : 0;
+    if (!code) continue;
     bool known = false;
-    for (int k = 0; k < seenCount; k++) known = known || seen[k] == e.turnError;
-    if (!known && seenCount < MAX_CYLINDERS + 1) seen[seenCount++] = e.turnError;
+    for (int k = 0; k < seenCount; k++) known = known || seen[k] == code;
+    if (!known && seenCount < MAX_CYLINDERS + 1) seen[seenCount++] = code;
   }
   Serial.print(F("cylinders seen: "));
   if (seenCount == 0) Serial.print(F("none"));
@@ -290,6 +339,20 @@ bool findLine() {
   return false;
 }
 
+int ramped(int target) {
+  unsigned long now = micros();
+  // Capped so a pause between moves does not count as speeding up
+  float dt = min((now - rampTime) / 1e6, 0.02);
+  rampTime = now;
+  rampSpeed = min(rampSpeed + ACCEL * dt, (float)target);
+  return rampSpeed;
+}
+
+void halt() {
+  stopMotors();
+  rampSpeed = START_SPEED;
+}
+
 // Drives straight at line speed for mm, keeping both wheels level.
 // Starts from whatever the motors are doing, so there is no stop first.
 void driveStraight(float mm, int speed, bool stopAtEnd) {
@@ -298,10 +361,11 @@ void driveStraight(float mm, int speed, bool stopAtEnd) {
   while ((l + r) / 2.0 / COUNTS_PER_MM < mm) {
     readCounts(l, r);
     int correction = l - r;
-    setMotors(speed - correction, speed + correction);
+    int s = ramped(speed);
+    setMotors(s - correction, s + correction);
   }
   if (stopAtEnd) {
-    stopMotors();
+    halt();
     delay(moveSettleMs);
   }
 }
@@ -318,7 +382,8 @@ float driveUntilLine(float capMm) {
     if (lineSeen()) return mm;
     if (mm > capMm) break;
     int correction = l - r;
-    setMotors(GAP_SPEED - correction, GAP_SPEED + correction);
+    int s = ramped(GAP_SPEED);
+    setMotors(s - correction, s + correction);
   }
   stopMotors();
   return -1;
@@ -329,6 +394,7 @@ void followStep(uint16_t position, int speed) {
   if (!SENSOR_1_ON_LEFT) error = -error;
   int correction = KP * error + KD * (error - lastError);
   lastError = error;
+  speed = ramped(speed);
   int left = speed + correction;
   int right = speed - correction;
   int over = max(left, right) - (speed + WHEEL_HEADROOM);
@@ -342,6 +408,7 @@ void followStep(uint16_t position, int speed) {
 // Turns on the spot from one heading to another. Returns false if there was
 // nothing to turn.
 bool turnTo(uint8_t from, uint8_t to) {
+  if (from != to) rampSpeed = START_SPEED;
   switch ((to - from + 4) % 4) {
     case 1: turnRight(90, TURN_SPEED_MAZE); return true;
     case 2: turnLeft(180, TURN_SPEED_MAZE); return true;
@@ -418,33 +485,208 @@ bool keepsMoving(const MazeEvent &e) {
   return e.action == 'S' && e.looks == 0 && (e.type == EV_JUNCTION || e.type == EV_GAP);
 }
 
+int pickedUp = 0;
+
+bool nearCorner(const MazeEvent &e, float d) {
+  float cut = 0;
+  for (int j = 1; j < e.cells; j++) {
+    if (routeStep(e.from + j).action == 'S') continue;
+    float at = j * CELL_MM - cut;
+    if (d > at - CORNER_BLIND_BEFORE_MM && d < at + CORNER_BLIND_AFTER_MM) return true;
+    cut += CORNER_CUT_MM;
+  }
+  return false;
+}
+
+// Distance along the stretch to the centre of its cell j (1 = the first cell
+// after the previous event)
+float cellCentre(const MazeEvent &e, int j) {
+  float cut = 0;
+  for (int k = 1; k < j; k++) {
+    if (routeStep(e.from + k).action != 'S') cut += CORNER_CUT_MM;
+  }
+  return j * CELL_MM - cut;
+}
+
+// The cell of the stretch whose centre a reading of mm points at, or 0 if it
+// points at none. The sonar sees no further than the next corner.
+int cylinderCell(const MazeEvent &e, float d, int mm) {
+  if (mm <= 0 || mm > PICKUP_SEE_MM) return 0;
+  float at = d + SONAR_AHEAD_MM + mm + CYLINDER_RADIUS_MM;
+  for (int j = 1; j <= e.cells; j++) {
+    float c = cellCentre(e, j);
+    if (c <= d) continue;
+    if (abs(at - c) < PICKUP_SNAP_MM) return j;
+    if (routeStep(e.from + j).action != 'S') break;
+  }
+  return 0;
+}
+
+// Spins round and backs the cylinder into the carousel. Leaves the robot
+// facing back the way it came, PICKUP_SEATED_MM short of the cylinder's cell
+// centre.
+void pickUp(int n, const MazeEvent &e, int j, int mm) {
+  float d = travelledMm();
+  RouteStep cell = routeStep(e.from + j);
+  LogEntry entry = {(uint8_t)n, cell.row, cell.col, 'g', 0,
+                    (int16_t)(cellCentre(e, j) - d - SONAR_AHEAD_MM - CYLINDER_RADIUS_MM), (int16_t)mm, 0};
+  logEvent(entry);
+  cylinderSeen(cell.row * 10 + cell.col);
+
+  // Spin where it stands if there is room, otherwise from a cell away at most
+  float away = SONAR_AHEAD_MM + mm + CYLINDER_RADIUS_MM;
+  float spinAt = constrain(away, PICKUP_TURN_MM, CELL_MM);
+  if (away > spinAt) forward(away - spinAt, SLOW_SPEED);
+  else if (away < spinAt) backward(spinAt - away, SLOW_SPEED);
+  turnLeft(180, TURN_SPEED_MAZE);
+  backward(spinAt - PICKUP_SEATED_MM, SLOW_SPEED);
+  if (!carouselStep()) {
+    LogEntry failed = {(uint8_t)n, cell.row, cell.col, 'c', 0, 0, 0, 0};
+    logEvent(failed);
+  }
+
+  pickedUp++;
+  lastError = 0;
+  rampSpeed = START_SPEED;
+}
+
+// Set when the robot reaches an event facing other than e.heading, after a
+// pickup on the event cell. aheadMm is how far along the way out the axle
+// already is once it faces that way.
+int8_t facing = -1;
+float aheadMm = 0;
+
+// Set once the way out has been planned, and again until its events are built
+bool exiting = false;
+bool newRoute = false;
+
+// Turns from facing back after a pickup to the way out, given relative to the
+// facing: straight on needs no turn, a U-turn a spin, left and right a quarter
+// turn from the cell centre. Returns how far past the centre the axle then is.
+float leaveCell(char turn) {
+  if (turn == 'S') return PICKUP_SEATED_MM;
+  if (turn == 'U') {
+    turnLeft(180, TURN_SPEED_MAZE);
+    return -PICKUP_SEATED_MM;
+  }
+  backward(PICKUP_SEATED_MM, SLOW_SPEED);
+  if (turn == 'L') turnLeft(90, TURN_SPEED_MAZE);
+  else turnRight(90, TURN_SPEED_MAZE);
+  return 0;
+}
+
+// Carries on along the route from cell j of the stretch
+void afterPickup(const MazeEvent &e, int j) {
+  char action = routeStep(e.from + j).action;
+  bool corner = action == 'L' || action == 'R';
+
+  if (j == e.cells) {
+    // handleEvent turns from where the robot faces
+    if (corner) backward(PICKUP_SEATED_MM, SLOW_SPEED);
+    facing = (e.heading + 2) % 4;
+    aheadMm = corner ? 0 : action == 'U' ? PICKUP_SEATED_MM : -PICKUP_SEATED_MM;
+    segmentOffset = cellCentre(e, j);
+  } else {
+    // The route's turns are for facing forward, the robot faces back
+    char turn = action == 'S' ? 'U' : action == 'L' ? 'R' : 'L';
+    // Followed round, a corner would have come in CORNER_CUT_MM shorter
+    segmentOffset = cellCentre(e, j) + leaveCell(turn) - (corner ? CORNER_CUT_MM : 0);
+  }
+  resetCounts();
+}
+
+// Plans the way out from the cell of the last pickup, cell j of the stretch,
+// and sets off along it
+void headForExit(const MazeEvent &e, int j) {
+  uint8_t heading = e.heading;
+  for (int k = e.cells - 1; k >= j; k--) {
+    char action = routeStep(e.from + k).action;
+    if (action == 'L') heading = turnHeading(heading, 'R');
+    else if (action == 'R') heading = turnHeading(heading, 'L');
+  }
+  RouteStep cell = routeStep(e.from + j);
+  uint8_t back = turnHeading(heading, 'U');
+  planExit(cell.row, cell.col, back);
+  exiting = true;
+  newRoute = true;
+
+  LogEntry entry = {0, cell.row, cell.col, 'x', 0, 0, 0, 0};
+  logEvent(entry);
+
+  if (cell.row == START_ROW && cell.col == START_COL) {
+    const char turns[] = {'S', 'R', 'U', 'L'};
+    leaveCell(turns[(SOUTH - back + 4) % 4]);
+    return;
+  }
+  segmentOffset = leaveCell(routeStep(0).action);
+  if (isGap(cell.row, cell.col)) {
+    float found = driveUntilLine(GAP_CAP_MM);
+    if (found > 0) segmentOffset += found;
+  }
+  resetCounts();
+}
+
 // Follows the line to the event and brings the axle to its cell centre.
 // The trigger point is where the line sensor reaches the event: the branch
 // or line end for junctions and dead ends, the start of the gap for gaps.
 // A look on a plain stretch of line has nothing to see, so it goes by distance.
 bool reachEvent(int n, const MazeEvent &e) {
-  float centre = e.cells * CELL_MM;
+  float cut = e.corners * CORNER_CUT_MM;
+  float centre = e.cells * CELL_MM - cut;
   float lead = e.type == EV_GAP ? CELL_MM / 2 + SENSOR_TO_AXLE_MM : SENSOR_TO_AXLE_MM;
   float trigger = centre - lead;
   bool sideOpen = e.open & (OPEN_LEFT | OPEN_RIGHT);
-  bool usesBranch = e.type == EV_JUNCTION || e.type == EV_UTURN || (e.type == EV_LOOK && sideOpen);
+  bool usesBranch = e.type == EV_JUNCTION || e.type == EV_UTURN || e.type == EV_CORNER ||
+                    ((e.type == EV_LOOK || e.type == EV_END) && sideOpen);
   bool byDistance = e.type == EV_LOOK && !sideOpen;
   float window = min(WINDOW_MM + WINDOW_PER_MM * centre, WINDOW_MAX_MM);
   float windowStart = trigger - window;
   if (e.lastCorner > 0) {
-    float afterCorner = e.lastCorner * CELL_MM - SENSOR_TO_AXLE_MM + CORNER_MARGIN_MM;
+    float afterCorner = e.lastCorner * CELL_MM - cut - SENSOR_TO_AXLE_MM + CORNER_MARGIN_MM;
     windowStart = max(windowStart, afterCorner);
   }
   float toCentre = 0;
   How how;
+  unsigned long lastPing = 0;
+  long pingL = 0, pingR = 0;
+  float lineEndMin = e.type == EV_GAP ? min(LINE_END_MIN_MM, trigger / 2) : LINE_END_MIN_MM;
 
   while (true) {
     uint16_t position = qtr.readLineBlack(sensorValues);
     float d = travelledMm();
     bool inWindow = d >= windowStart;
 
+    if (pickedUp < MAX_CYLINDERS && millis() - lastPing >= PING_EVERY_MS) {
+      lastPing = millis();
+      long l, r;
+      readCounts(l, r);
+      bool straight = abs((l - pingL) - (r - pingR)) <= STRAIGHT_SHARE * abs((l - pingL) + (r - pingR)) / 2;
+      pingL = l;
+      pingR = r;
+      if (straight && !nearCorner(e, d) && cylinderCell(e, d, sonarPing())) {
+        halt();
+        delay(moveSettleMs);
+        int mm = sonarMm();
+        int j = cylinderCell(e, travelledMm(), mm);
+        if (j) {
+          pickUp(n, e, j, mm);
+          if (pickedUp == MAX_CYLINDERS) {
+            headForExit(e, j);
+            return true;
+          }
+          afterPickup(e, j);
+          if (j == e.cells) {
+            how = HOW_DISTANCE;
+            toCentre = 0;
+            break;
+          }
+        }
+        continue;
+      }
+    }
+
     if (!lineSeen()) {
-      if (inWindow && d >= LINE_END_MIN_MM) {
+      if (inWindow && d >= lineEndMin) {
         how = HOW_LINE_END;
         toCentre = lead;
         break;
@@ -492,15 +734,15 @@ bool reachEvent(int n, const MazeEvent &e) {
 
 // Looks and turns at the event, then sets up the next segment. Pings: ahead
 // on arrival, down each look side, and ahead again after the turn. A robot
-// that keeps moving pings once on the way through.
+// going straight through stops for a single ping.
 bool handleEvent(int n, const MazeEvent &e) {
-  segmentOffset = 0;
+  segmentOffset = aheadMm;
   LogEntry pings[5];
   int pingCount = 0;
-  bool stopped = !keepsMoving(e);
+  bool stopped = facing >= 0 || !keepsMoving(e);
 
   if (e.type != EV_END) {
-    uint8_t heading = e.heading;
+    uint8_t heading = facing >= 0 ? facing : e.heading;
     if (stopped) pings[pingCount++] = look(n, e.row, e.col, heading);
 
     const uint8_t sides[] = {LOOK_LEFT, LOOK_RIGHT, LOOK_BACK};
@@ -520,8 +762,11 @@ bool handleEvent(int n, const MazeEvent &e) {
     if (turnTo(heading, out) || e.looks) pending.turnError = lastMoveError;
 
     if (!stopped) {
-      // Moving: the distance driven while pinging and logging is added below
+      // Stand still for the ping, readings taken on the move are unreliable.
+      // The distance coasted is added to the next segment below.
       resetCounts();
+      halt();
+      delay(moveSettleMs);
       pings[pingCount++] = look(n, e.row, e.col, out);
     } else if (out != e.heading) {
       pings[pingCount++] = look(n, e.row, e.col, out);
@@ -551,6 +796,8 @@ bool handleEvent(int n, const MazeEvent &e) {
     segmentOffset += found;
   }
 
+  facing = -1;
+  aheadMm = 0;
   resetCounts();
   lastError = 0;
   return true;
@@ -559,6 +806,7 @@ bool handleEvent(int n, const MazeEvent &e) {
 void setup() {
   robotBegin();
   sonarBegin();
+  carouselBegin();
   Serial.begin(115200);
 
   // Plugged into a computer: only print the log. On the powerbank USB is
@@ -584,6 +832,8 @@ void setup() {
 
   delay(1000);
 
+  while (!carouselReady()) {}
+
   // Placed facing along the start cell's line, so the start turn is already done
   sweep(1, 45);
   sweep(-1, 90);
@@ -596,10 +846,23 @@ void setup() {
   int last = min(MAX_EVENT, eventCount);
   for (int i = 1; i < last; i++) {
     stopCode = STOP_NONE;
-    if (!reachEvent(i + 1, events[i]) || !handleEvent(i + 1, events[i])) {
+    bool reached = reachEvent(i + 1, events[i]);
+    if (reached && newRoute) {
+      newRoute = false;
+      eventCount = buildEvents(events, MAX_EVENTS);
+      last = eventCount;
+      i = 0;
+      continue;
+    }
+    if (!reached || !handleEvent(i + 1, events[i])) {
       stopMotors();
       logStop(stopCode, i + 1);
       return;
+    }
+    if (exiting && events[i].type == EV_END) {
+      // The only way in is from the west, so this is a right turn to face the
+      // exit
+      turnTo(events[i].heading, SOUTH);
     }
   }
   stopMotors();

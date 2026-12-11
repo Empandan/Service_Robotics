@@ -157,7 +157,56 @@ static int entryStart(int i) {
   }
 }
 
+// The way out, once planned
+static RouteStep planned[MAZE_ROWS * MAZE_COLS];
+static int plannedCount = 0;
+static uint8_t plannedHeading;
+
+void planExit(int r, int c, uint8_t heading) {
+  // Cell moves to the start cell from every cell, filled breadth first
+  uint8_t dist[MAZE_ROWS][MAZE_COLS];
+  uint8_t queue[MAZE_ROWS * MAZE_COLS];
+  memset(dist, 255, sizeof(dist));
+  int head = 0, tail = 0, r2, c2;
+  dist[START_ROW - 1][START_COL - 1] = 0;
+  queue[tail++] = (START_ROW - 1) * MAZE_COLS + START_COL - 1;
+  while (head < tail) {
+    int y = queue[head] / MAZE_COLS + 1;
+    int x = queue[head] % MAZE_COLS + 1;
+    head++;
+    for (uint8_t d = NORTH; d <= WEST; d++) {
+      if (hasWall(y, x, d) || !neighbour(y, x, d, &r2, &c2)) continue;
+      if (dist[r2 - 1][c2 - 1] != 255) continue;
+      dist[r2 - 1][c2 - 1] = dist[y - 1][x - 1] + 1;
+      queue[tail++] = (r2 - 1) * MAZE_COLS + c2 - 1;
+    }
+  }
+
+  plannedHeading = heading;
+  int n = 0;
+  while ((r != START_ROW || c != START_COL) && n < MAZE_ROWS * MAZE_COLS - 1) {
+    // Straight on first, so there are as few turns as possible
+    const char actions[] = {'S', 'L', 'R', 'U'};
+    char action = 'U';
+    for (int i = 0; i < 4; i++) {
+      uint8_t d = turnHeading(heading, actions[i]);
+      if (hasWall(r, c, d) || !neighbour(r, c, d, &r2, &c2)) continue;
+      if (dist[r2 - 1][c2 - 1] != dist[r - 1][c - 1] - 1) continue;
+      action = actions[i];
+      break;
+    }
+    planned[n++] = {(uint8_t)r, (uint8_t)c, action, 0};
+    heading = turnHeading(heading, action);
+    neighbour(r, c, heading, &r2, &c2);
+    r = r2;
+    c = c2;
+  }
+  planned[n++] = {(uint8_t)r, (uint8_t)c, 'X', 0};
+  plannedCount = n;
+}
+
 int routeLength() {
+  if (plannedCount) return plannedCount;
   int n = 0;
   while (entryStart(n) >= 0) n++;
   return n;
@@ -165,6 +214,7 @@ int routeLength() {
 
 RouteStep routeStep(int i) {
   RouteStep s = {0, 0, '?', 0};
+  if (plannedCount) return i < plannedCount ? planned[i] : s;
   int pos = entryStart(i);
   if (pos < 0) return s;
 
@@ -296,6 +346,14 @@ bool isGap(int r, int c) {
   return false;
 }
 
+// The tape of a corner next to a gap is too short to follow round
+static bool turnsIntoGap(int r, int c, uint8_t heading, char action) {
+  if (action != 'L' && action != 'R') return false;
+  int r2, c2;
+  neighbour(r, c, turnHeading(heading, action), &r2, &c2);
+  return isGap(r2, c2);
+}
+
 static int countBits(uint8_t v) {
   int n = 0;
   while (v) {
@@ -306,12 +364,14 @@ static int countBits(uint8_t v) {
 }
 
 int buildEvents(MazeEvent *events, int maxEvents) {
-  int r = START_ROW;
-  int c = START_COL;
-  uint8_t heading = NORTH;
+  int r = plannedCount ? planned[0].row : START_ROW;
+  int c = plannedCount ? planned[0].col : START_COL;
+  uint8_t heading = plannedCount ? plannedHeading : NORTH;
   int cells = 0;
   int lastCorner = 0;
+  int corners = 0;
   int count = 0;
+  int from = 0;
   int n = routeLength();
 
   for (int i = 0; i < n && count < maxEvents; i++) {
@@ -327,6 +387,7 @@ int buildEvents(MazeEvent *events, int maxEvents) {
     else if (s.action == 'U') type = EV_UTURN;
     else if (countBits(open) >= 2) type = EV_JUNCTION;
     else if (s.looks) type = EV_LOOK;
+    else if (turnsIntoGap(r, c, heading, s.action)) type = EV_CORNER;
     else isEvent = false;
 
     if (isEvent) {
@@ -338,12 +399,17 @@ int buildEvents(MazeEvent *events, int maxEvents) {
       e.action = s.action;
       e.cells = cells;
       e.lastCorner = lastCorner;
+      e.corners = corners;
+      e.from = from;
+      from = i;
       e.type = type;
       e.looks = s.looks;
       cells = 0;
       lastCorner = 0;
+      corners = 0;
     } else if (s.action != 'S') {
       lastCorner = cells;
+      corners++;
     }
     if (s.action == 'X') break;
 
