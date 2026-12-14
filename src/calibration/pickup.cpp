@@ -9,8 +9,8 @@
 
 // Distances from the wheel axle
 const float SONAR_AHEAD_MM = 127.5;
-const float TURN_AT_MM = 200;  // to the cylinder centre when spinning
-const float SEATED_MM = 115;   // to the cylinder centre in the pocket
+const float TURN_AT_MM = 240;  // to the cylinder centre when spinning
+const float SEATED_MM = 95;    // to the cylinder centre in the pocket
 
 const float CYLINDER_RADIUS_MM = 20;
 const int DETECT_MM = 250;     // sensor reading that counts as a cylinder

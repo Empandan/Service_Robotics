@@ -24,13 +24,17 @@ const float CYLINDER_RADIUS_MM = 20.0;
 const int MAX_CYLINDERS = 3;
 
 // Pickup, distances from the wheel axle to the cylinder centre
-const float PICKUP_TURN_MM = 200;  // when spinning
-const float PICKUP_SEATED_MM = 115;  // in the carousel pocket
+const float PICKUP_TURN_MM = 240;  // when spinning
+const float PICKUP_SEATED_MM = 95;   // in the carousel pocket
 // Cylinders always stand on a cell centre. While following, a reading this
 // close that puts something within PICKUP_SNAP_MM of a cell centre is one.
 const int PICKUP_SEE_MM = 300;
 const float PICKUP_SNAP_MM = 90;
 const unsigned long PING_EVERY_MS = 60;
+// Squaring up on the tape after the spin
+const int ALIGN_SPEED = 90;
+const int ALIGN_TOLERANCE = 150;  // line position units, 1000 per sensor
+const unsigned long ALIGN_MS = 1500;
 // No looking this close to a corner, the sonar may still face its wall
 const float CORNER_BLIND_BEFORE_MM = 150;
 const float CORNER_BLIND_AFTER_MM = 150;
@@ -47,19 +51,19 @@ const float WINDOW_MAX_MM = 300.0;
 // The line is followed inside the corners, so each one shortens the stretch
 const float CORNER_CUT_MM = 70.0;
 // The window never opens before the sensor is this far past the last corner
-const float CORNER_MARGIN_MM = 60.0;
+const float CORNER_MARGIN_MM = 120.0;
 const float GAP_CAP_MM = 450.0;
 
 const bool SENSOR_1_ON_LEFT = false;
 // Fast between events, slow for the last stretch before each one so
 // branches, line ends and cell centres stay accurate, slower still across gaps
-const int FAST_SPEED = 200;
-const int SLOW_SPEED = 130;
-const int GAP_SPEED = 120;
+const int FAST_SPEED = 230;
+const int SLOW_SPEED = 145;
+const int GAP_SPEED = 130;
 const int TURN_SPEED_MAZE = 150;
 // Speed rises from START_SPEED by ACCEL per second after a stop
-const int START_SPEED = 90;
-const float ACCEL = 150.0;
+const int START_SPEED = 105;
+const float ACCEL = 250.0;
 // Drop to SLOW_SPEED this far before the event's search window opens
 const float SLOW_DOWN_MM = 150.0;
 // A line end closer than this to the last event is not taken as the next
@@ -522,6 +526,39 @@ int cylinderCell(const MazeEvent &e, float d, int mm) {
   return 0;
 }
 
+// Follows the line for mm and stops
+void followFor(float mm) {
+  resetCounts();
+  lastError = 0;
+  long l = 0, r = 0;
+  while ((l + r) / 2.0 / COUNTS_PER_MM < mm) {
+    followStep(qtr.readLineBlack(sensorValues), SLOW_SPEED);
+    readCounts(l, r);
+  }
+  halt();
+  delay(moveSettleMs);
+}
+
+// Turns on the spot until the tape is centred under the line sensor. With
+// the axle on the tape too, that squares the robot up with the line.
+void alignToLine() {
+  unsigned long start = millis();
+  int side = 0;
+  while (millis() - start < ALIGN_MS) {
+    int error = (int)qtr.readLineBlack(sensorValues) - 3500;
+    if (!SENSOR_1_ON_LEFT) error = -error;
+    if (!lineSeen() || abs(error) < ALIGN_TOLERANCE) break;
+    // Stop once it has swung past the line
+    int now = error > 0 ? 1 : -1;
+    if (side && now != side) break;
+    side = now;
+    // A positive error is a line to the right
+    setMotors(now * ALIGN_SPEED, -now * ALIGN_SPEED);
+  }
+  halt();
+  delay(moveSettleMs);
+}
+
 // Spins round and backs the cylinder into the carousel. Leaves the robot
 // facing back the way it came, PICKUP_SEATED_MM short of the cylinder's cell
 // centre.
@@ -533,13 +570,13 @@ void pickUp(int n, const MazeEvent &e, int j, int mm) {
   logEvent(entry);
   cylinderSeen(cell.row * 10 + cell.col);
 
-  // Spin where it stands if there is room, otherwise from a cell away at most
+  // Spin close to the cylinder so the blind reverse is short
   float away = SONAR_AHEAD_MM + mm + CYLINDER_RADIUS_MM;
-  float spinAt = constrain(away, PICKUP_TURN_MM, CELL_MM);
-  if (away > spinAt) forward(away - spinAt, SLOW_SPEED);
-  else if (away < spinAt) backward(spinAt - away, SLOW_SPEED);
+  if (away > PICKUP_TURN_MM) followFor(away - PICKUP_TURN_MM);
+  else if (away < PICKUP_TURN_MM) backward(PICKUP_TURN_MM - away, SLOW_SPEED);
   turnLeft(180, TURN_SPEED_MAZE);
-  backward(spinAt - PICKUP_SEATED_MM, SLOW_SPEED);
+  alignToLine();
+  backward(PICKUP_TURN_MM - PICKUP_SEATED_MM, SLOW_SPEED);
   if (!carouselStep()) {
     LogEntry failed = {(uint8_t)n, cell.row, cell.col, 'c', 0, 0, 0, 0};
     logEvent(failed);
@@ -642,7 +679,7 @@ bool reachEvent(int n, const MazeEvent &e) {
   float window = min(WINDOW_MM + WINDOW_PER_MM * centre, WINDOW_MAX_MM);
   float windowStart = trigger - window;
   if (e.lastCorner > 0) {
-    float afterCorner = e.lastCorner * CELL_MM - cut - SENSOR_TO_AXLE_MM + CORNER_MARGIN_MM;
+    float afterCorner = cellCentre(e, e.lastCorner) - SENSOR_TO_AXLE_MM + CORNER_MARGIN_MM;
     windowStart = max(windowStart, afterCorner);
   }
   float toCentre = 0;
@@ -740,10 +777,13 @@ bool handleEvent(int n, const MazeEvent &e) {
   LogEntry pings[5];
   int pingCount = 0;
   bool stopped = facing >= 0 || !keepsMoving(e);
+  // Corners are too many to ping at, the legs either side are looked down
+  // while driving
+  bool pinging = e.type != EV_CORNER;
 
   if (e.type != EV_END) {
     uint8_t heading = facing >= 0 ? facing : e.heading;
-    if (stopped) pings[pingCount++] = look(n, e.row, e.col, heading);
+    if (stopped && pinging) pings[pingCount++] = look(n, e.row, e.col, heading);
 
     const uint8_t sides[] = {LOOK_LEFT, LOOK_RIGHT, LOOK_BACK};
     const char turns[] = {'L', 'R', 'U'};
@@ -768,7 +808,7 @@ bool handleEvent(int n, const MazeEvent &e) {
       halt();
       delay(moveSettleMs);
       pings[pingCount++] = look(n, e.row, e.col, out);
-    } else if (out != e.heading) {
+    } else if (out != e.heading && pinging) {
       pings[pingCount++] = look(n, e.row, e.col, out);
     }
   }
@@ -776,7 +816,8 @@ bool handleEvent(int n, const MazeEvent &e) {
   logEvent(pending);
   printEntry(pending);
   for (int i = 0; i < pingCount; i++) {
-    logEvent(pings[i]);
+    // Only pings that saw a cylinder, or the log runs out of room
+    if (pings[i].turnError) logEvent(pings[i]);
     printEntry(pings[i]);
   }
   if (e.type == EV_END) return true;
@@ -821,7 +862,8 @@ void setup() {
 
   moveSettleMs = 150;
   logStart();
-  if (!mazeLoad() || !mazeCheck() || !routeCheck()) {
+  // The map and route are checked by the maze_check program, not here
+  if (!mazeLoad()) {
     logStop(STOP_MAP, 0);
     return;
   }
@@ -833,6 +875,11 @@ void setup() {
   delay(1000);
 
   while (!carouselReady()) {}
+  // Line up an opening for the first cylinder
+  if (!carouselStep()) {
+    LogEntry failed = {1, START_ROW, START_COL, 'c', 0, 0, 0, 0};
+    logEvent(failed);
+  }
 
   // Placed facing along the start cell's line, so the start turn is already done
   sweep(1, 45);

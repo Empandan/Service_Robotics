@@ -54,7 +54,8 @@ void printMaze(int r, int c, uint8_t heading);
 bool isGap(int r, int c);
 
 // EV_LOOK is a cell that is only an event because the route looks from it.
-// EV_CORNER is a corner right before a gap, turned on the spot.
+// EV_CORNER is a corner. The robot stops on its centre and turns on the spot,
+// so the ultrasonic looks straight down every leg of the route.
 enum EventType : uint8_t { EV_START, EV_JUNCTION, EV_UTURN, EV_DEAD_END, EV_GAP, EV_END, EV_LOOK, EV_CORNER };
 
 // A cell on the route where the robot must do more than follow the line.
@@ -78,7 +79,7 @@ struct MazeEvent {
   uint8_t looks;
 };
 
-const int MAX_EVENTS = 32;
+const int MAX_EVENTS = 56;
 
 // Walks the route and lists its events, starting with the start cell.
 // Returns the number of events.

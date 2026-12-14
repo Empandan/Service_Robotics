@@ -8,7 +8,7 @@ long lastMoveError = 0;
 
 // Moves slow down over their last SLOW_COUNTS so the robot does not coast past
 const long SLOW_COUNTS = 250;
-const int MIN_MOVE_SPEED = 80;
+const int MIN_MOVE_SPEED = 90;
 
 // Turns keep going for a moment after the motors stop, by about the same
 // amount every time. Each turn stops this many counts early, and the amount

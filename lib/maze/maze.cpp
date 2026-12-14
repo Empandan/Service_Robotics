@@ -346,14 +346,6 @@ bool isGap(int r, int c) {
   return false;
 }
 
-// The tape of a corner next to a gap is too short to follow round
-static bool turnsIntoGap(int r, int c, uint8_t heading, char action) {
-  if (action != 'L' && action != 'R') return false;
-  int r2, c2;
-  neighbour(r, c, turnHeading(heading, action), &r2, &c2);
-  return isGap(r2, c2);
-}
-
 static int countBits(uint8_t v) {
   int n = 0;
   while (v) {
@@ -387,7 +379,7 @@ int buildEvents(MazeEvent *events, int maxEvents) {
     else if (s.action == 'U') type = EV_UTURN;
     else if (countBits(open) >= 2) type = EV_JUNCTION;
     else if (s.looks) type = EV_LOOK;
-    else if (turnsIntoGap(r, c, heading, s.action)) type = EV_CORNER;
+    else if (s.action == 'L' || s.action == 'R') type = EV_CORNER;
     else isEvent = false;
 
     if (isEvent) {
