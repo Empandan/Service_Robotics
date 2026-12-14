@@ -10,7 +10,7 @@ const int SERVO_PIN = 9;
 
 const int STOP_US = 1500;
 int runUs = 1600;  // above STOP_US turns one way, below it the other
-int stepMs = 400;
+int stepMs = 540;
 
 Servo servo;
 // A STEP line that has never been high is a Leonardo with no power
