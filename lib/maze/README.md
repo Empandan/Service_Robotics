@@ -15,8 +15,9 @@ table from it at start-up.
   turn to face `l` left, `r` right or `u` back, ping the ultrasonic sensor, then
   carry on. `72rU` looks right from r7c2, then U-turns.
   - `ROUTE_FULL` drives into every cell.
-  - `ROUTE_SEARCH` is the cylinder search. It drives through 38 cells and sees the
-    other 11 with the ultrasonic sensor.
+  - `ROUTE_SEARCH` is the cylinder search. It drives through 40 cells and sees the
+    other 9 with the ultrasonic sensor within 2 cells. `tools/search_route.py`
+    found it as the shortest such route, and `tools/draw_route.py` draws it.
   - `ROUTE` picks the one the robot drives. Change it to compare them, or add your own.
 
 The robot pings ahead when it stops at an event, down each look side, and ahead

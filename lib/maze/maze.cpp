@@ -157,19 +157,19 @@ static int entryStart(int i) {
   }
 }
 
-// The way out, once planned
+// A route planned on the way, to the last cylinder or out
 static RouteStep planned[MAZE_ROWS * MAZE_COLS];
 static int plannedCount = 0;
 static uint8_t plannedHeading;
 
-void planExit(int r, int c, uint8_t heading) {
-  // Cell moves to the start cell from every cell, filled breadth first
+void planRoute(int r, int c, uint8_t heading, int toRow, int toCol) {
+  // Cell moves to the target from every cell, filled breadth first
   uint8_t dist[MAZE_ROWS][MAZE_COLS];
   uint8_t queue[MAZE_ROWS * MAZE_COLS];
   memset(dist, 255, sizeof(dist));
   int head = 0, tail = 0, r2, c2;
-  dist[START_ROW - 1][START_COL - 1] = 0;
-  queue[tail++] = (START_ROW - 1) * MAZE_COLS + START_COL - 1;
+  dist[toRow - 1][toCol - 1] = 0;
+  queue[tail++] = (toRow - 1) * MAZE_COLS + toCol - 1;
   while (head < tail) {
     int y = queue[head] / MAZE_COLS + 1;
     int x = queue[head] % MAZE_COLS + 1;
@@ -184,7 +184,7 @@ void planExit(int r, int c, uint8_t heading) {
 
   plannedHeading = heading;
   int n = 0;
-  while ((r != START_ROW || c != START_COL) && n < MAZE_ROWS * MAZE_COLS - 1) {
+  while ((r != toRow || c != toCol) && n < MAZE_ROWS * MAZE_COLS - 1) {
     // Straight on first, so there are as few turns as possible
     const char actions[] = {'S', 'L', 'R', 'U'};
     char action = 'U';

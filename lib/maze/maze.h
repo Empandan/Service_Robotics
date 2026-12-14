@@ -41,9 +41,9 @@ uint8_t turnHeading(uint8_t heading, char action);
 int routeLength();
 RouteStep routeStep(int i);
 
-// Replaces the route with a shortest one from r, c, facing heading, to the
-// start cell. From then on the functions above and buildEvents use it.
-void planExit(int r, int c, uint8_t heading);
+// Replaces the route with a shortest one from r, c, facing heading, to
+// toRow, toCol. From then on the functions above and buildEvents use it.
+void planRoute(int r, int c, uint8_t heading, int toRow, int toCol);
 
 // Drives the route on the map and checks every move goes through an opening.
 // Prints problems and how many cells the route visits.
@@ -79,7 +79,7 @@ struct MazeEvent {
   uint8_t looks;
 };
 
-const int MAX_EVENTS = 56;
+const int MAX_EVENTS = 64;
 
 // Walks the route and lists its events, starting with the start cell.
 // Returns the number of events.

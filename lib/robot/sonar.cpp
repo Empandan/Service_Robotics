@@ -2,6 +2,8 @@
 
 // Sound travels there and back
 const float MM_PER_US = 0.343 / 2;
+// Readings came out about 6% short against the walls of the maze
+const float SCALE = 1.06;
 // The echo starts a little after the trigger, so allow 1 ms on top
 const unsigned long TIMEOUT_US = SONAR_MAX_MM / MM_PER_US + 1000;
 // A module that heard nothing can hold ECHO high for up to about 38 ms,
@@ -22,7 +24,7 @@ int sonarPing() {
   digitalWrite(SONAR_TRIG, LOW);
 
   unsigned long us = pulseIn(SONAR_ECHO, HIGH, TIMEOUT_US);
-  int mm = us * MM_PER_US;
+  int mm = us * MM_PER_US * SCALE;
   if (us == 0 || mm > SONAR_MAX_MM) return 0;
   return mm;
 }
