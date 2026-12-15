@@ -94,24 +94,13 @@ int eventCount = 0;
 // Axle distance from the last event's cell centre is the encoder distance plus this
 float segmentOffset = 0;
 int lastError = 0;
-bool logMode = false;
 float rampSpeed = START_SPEED;
 unsigned long rampTime = 0;
 
 enum StopCode : uint8_t { STOP_NONE, STOP_MAP, STOP_LOST, STOP_PAST, STOP_GAP, STOP_MAX, STOP_DONE };
-const char *const STOP_TEXT[] = {
-  "did not finish (power lost?)",
-  "map errors",
-  "line lost",
-  "drove past event",
-  "no line after gap",
-  "reached MAX_EVENT",
-  "route finished",
-};
 StopCode stopCode = STOP_NONE;
 
 enum How : uint8_t { HOW_BRANCH, HOW_LINE_END, HOW_DISTANCE };
-const char *const HOW_TEXT[] = {"branch seen", "line ended", "by distance"};
 
 // EEPROM log: magic, entry count, stop code, event it stopped before, then entries.
 // Ping entries have action 'p': row and col are the robot's cell, how the
@@ -153,140 +142,16 @@ void logStop(StopCode code, int beforeEvent) {
   EEPROM.update(3, beforeEvent);
 }
 
-void printPing(const LogEntry &e) {
-  Serial.print(F("    ping from r"));
-  Serial.print(e.row);
-  Serial.print('c');
-  Serial.print(e.col);
-  Serial.print(F(" facing "));
-  Serial.print("NESW"[e.how & 3]);
-  Serial.print(F(": wall at "));
-  Serial.print(e.expected);
-  Serial.print(F(" mm, measured "));
-  if (e.measured == 0) {
-    Serial.print(F("no echo"));
-  } else {
-    Serial.print(e.measured);
-    Serial.print(F(" mm"));
-  }
-  if (e.turnError) {
-    Serial.print(F(" -> CYLINDER at r"));
-    Serial.print(e.turnError / 10);
-    Serial.print('c');
-    Serial.print(e.turnError % 10);
-  } else {
-    Serial.print(F(" -> clear"));
+// Sends the log as hex for tools/read_log.py to print
+void dumpLog() {
+  int n = min(LOG_HEADER + EEPROM.read(1) * (int)sizeof(LogEntry), (int)EEPROM.length());
+  Serial.print(F("log "));
+  for (int i = 0; i < n; i++) {
+    uint8_t b = EEPROM.read(i);
+    if (b < 16) Serial.print('0');
+    Serial.print(b, HEX);
   }
   Serial.println();
-}
-
-void printEntry(const LogEntry &e) {
-  if (e.action == 'c') {
-    Serial.println(F("    no carousel answer"));
-    return;
-  }
-  if (e.action == 'f') {
-    Serial.print(F("    fetch: nothing at r"));
-    Serial.print(e.row);
-    Serial.print('c');
-    Serial.println(e.col);
-    return;
-  }
-  if (e.action == 'x') {
-    Serial.print(F("heading for r"));
-    Serial.print(e.how / 10);
-    Serial.print('c');
-    Serial.print(e.how % 10);
-    Serial.print(F(" from r"));
-    Serial.print(e.row);
-    Serial.print('c');
-    Serial.println(e.col);
-    return;
-  }
-  if (e.action == 'g') {
-    Serial.print(F("    PICKUP at r"));
-    Serial.print(e.row);
-    Serial.print('c');
-    Serial.print(e.col);
-    Serial.print(F(" before event "));
-    Serial.print(e.event);
-    Serial.print(F(": measured "));
-    Serial.print(e.measured);
-    Serial.print(F(" mm, map "));
-    Serial.print(e.expected);
-    Serial.println(F(" mm"));
-    return;
-  }
-  if (e.action == 'p') {
-    printPing(e);
-    return;
-  }
-  Serial.print(F("event "));
-  Serial.print(e.event);
-  Serial.print(F(" r"));
-  Serial.print(e.row);
-  Serial.print('c');
-  Serial.print(e.col);
-  Serial.print(' ');
-  Serial.print(e.action);
-  Serial.print(F("   expected "));
-  Serial.print(e.expected);
-  Serial.print(F(" mm, measured "));
-  Serial.print(e.measured);
-  Serial.print(F(" mm, "));
-  Serial.print(HOW_TEXT[e.how]);
-  if (e.action == 'L' || e.action == 'R' || e.action == 'U') {
-    float countsPerDegree = PI * WHEEL_SPACING_MM * COUNTS_PER_MM / 360.0;
-    Serial.print(F(", turn off by "));
-    Serial.print(e.turnError / countsPerDegree, 1);
-    Serial.print(F(" deg"));
-  }
-  Serial.println();
-}
-
-void printLog() {
-  if (EEPROM.read(0) != LOG_MAGIC) {
-    Serial.println(F("no run logged yet"));
-    return;
-  }
-  uint8_t count = EEPROM.read(1);
-  Serial.println(F("--- last run ---"));
-  int seen[MAX_CYLINDERS + 1];
-  int seenCount = 0;
-  for (int i = 0; i < count; i++) {
-    LogEntry e;
-    EEPROM.get(LOG_HEADER + i * sizeof(LogEntry), e);
-    printEntry(e);
-    int code = e.action == 'g' ? e.row * 10 + e.col : e.action == 'p' ? e.turnError : 0;
-    if (!code) continue;
-    bool known = false;
-    for (int k = 0; k < seenCount; k++) known = known || seen[k] == code;
-    if (!known && seenCount < MAX_CYLINDERS + 1) seen[seenCount++] = code;
-  }
-  Serial.print(F("cylinders seen: "));
-  if (seenCount == 0) Serial.print(F("none"));
-  for (int k = 0; k < seenCount; k++) {
-    Serial.print('r');
-    Serial.print(seen[k] / 10);
-    Serial.print('c');
-    Serial.print(seen[k] % 10);
-    Serial.print(' ');
-  }
-  Serial.println();
-  if ((int)(LOG_HEADER + (count + 1) * sizeof(LogEntry)) > (int)EEPROM.length()) {
-    Serial.println(F("(log full)"));
-  }
-  uint8_t code = EEPROM.read(2);
-  Serial.print(F("stopped: "));
-  Serial.print(code <= STOP_DONE ? STOP_TEXT[code] : "unknown");
-  uint8_t before = EEPROM.read(3);
-  if (before > 0) {
-    Serial.print(F(" (before event "));
-    Serial.print(before);
-    Serial.print(')');
-  }
-  Serial.println();
-  Serial.println(F("any key: print again"));
 }
 
 long degreesToCounts(float degrees) {
@@ -507,16 +372,30 @@ bool keepsMoving(const MazeEvent &e) {
 int pickedUp = 0;
 // Whether the cylinder the map knows about has been picked up
 bool knownTaken = false;
+// Headings already pinged along from each cell, one bit each
+uint8_t pinged[MAZE_ROWS][MAZE_COLS];
 
-bool nearCorner(const MazeEvent &e, float d) {
+// Whether a ping from r, c along heading can find anything new. Once the only
+// cylinder left is the one the map knows about there is nothing to look for.
+bool worthPinging(int r, int c, uint8_t heading) {
+  if (pickedUp + !knownTaken >= MAX_CYLINDERS) return false;
+  uint8_t &bits = pinged[r - 1][c - 1];
+  if (bits & (1 << heading)) return false;
+  bits |= 1 << heading;
+  return true;
+}
+
+// Distance along the stretch to the first corner followed round on the line
+// that the robot is not yet CORNER_BLIND_AFTER_MM past
+float nextCorner(const MazeEvent &e, float d) {
   float cut = 0;
   for (int j = 1; j < e.cells; j++) {
     if (routeStep(e.from + j).action == 'S') continue;
     float at = j * CELL_MM - cut;
-    if (d > at - CORNER_BLIND_BEFORE_MM && d < at + CORNER_BLIND_AFTER_MM) return true;
+    if (d < at + CORNER_BLIND_AFTER_MM) return at;
     cut += CORNER_CUT_MM;
   }
-  return false;
+  return 1e6;
 }
 
 // Distance along the stretch to the centre of its cell j (1 = the first cell
@@ -554,6 +433,14 @@ void followFor(float mm) {
   }
   halt();
   delay(moveSettleMs);
+}
+
+// Comes back along the line to the stop mm away. The last stretch is driven
+// straight: by then the sensor is past the stop and would follow the tape
+// round if it turns there.
+void returnFor(float mm) {
+  followFor(mm - SENSOR_TO_AXLE_MM);
+  driveStraight(SENSOR_TO_AXLE_MM, SLOW_SPEED, true);
 }
 
 // Turns on the spot until the tape is centred under the line sensor. With
@@ -642,10 +529,12 @@ void afterPickup(const MazeEvent &e, int j) {
   bool corner = action == 'L' || action == 'R';
 
   if (j == e.cells) {
-    // handleEvent turns from where the robot faces
-    if (corner) backward(seated, SLOW_SPEED);
+    // handleEvent turns from where the robot faces. Turning a corner or
+    // looking down a side has to happen on the centre.
+    bool centre = corner || e.looks;
+    if (centre) backward(seated, SLOW_SPEED);
     facing = (e.heading + 2) % 4;
-    aheadMm = corner ? 0 : action == 'U' ? seated : -seated;
+    aheadMm = centre ? 0 : action == 'U' ? seated : -seated;
     segmentOffset = cellCentre(e, j);
   } else {
     // The route's turns are for facing forward, the robot faces back
@@ -663,6 +552,9 @@ void headFor(int row, int col, uint8_t heading, int toRow, int toCol) {
   planRoute(row, col, back, toRow, toCol);
   exiting = toRow == START_ROW && toCol == START_COL;
   newRoute = true;
+  // A pickup at the event it was planned from may have left these set
+  facing = -1;
+  aheadMm = 0;
 
   LogEntry entry = {0, (uint8_t)row, (uint8_t)col, 'x', (uint8_t)(toRow * 10 + toCol), 0, 0, 0};
   logEvent(entry);
@@ -735,13 +627,13 @@ void fetch(int n, const MazeEvent &e, uint8_t dir, int code, float start) {
     LogEntry entry = {(uint8_t)n, (uint8_t)row, (uint8_t)col, 'f', 0, 0, 0, 0};
     logEvent(entry);
     turnLeft(180, TURN_SPEED_MAZE);
-    followFor(d - start);
+    returnFor(d - start);
     return;
   }
 
   pickUp(n, row, col, dir, target - d - SONAR_AHEAD_MM - CYLINDER_RADIUS_MM, mm);
   if (replan(row, col, dir)) return;
-  followFor(target - seated - start);
+  returnFor(target - seated - start);
 }
 
 // Fetches the cylinder a stop ping saw, if the route will not pass it anyway.
@@ -782,11 +674,13 @@ bool reachEvent(int n, const MazeEvent &e) {
   unsigned long lastPing = 0;
   long pingL = 0, pingR = 0;
   float lineEndMin = e.type == EV_GAP ? min(LINE_END_MIN_MM, trigger / 2) : LINE_END_MIN_MM;
+  float corner = nextCorner(e, 0);
 
   while (true) {
     uint16_t position = qtr.readLineBlack(sensorValues);
     float d = travelledMm();
     bool inWindow = d >= windowStart;
+    if (d >= corner + CORNER_BLIND_AFTER_MM) corner = nextCorner(e, d);
 
     if (pickedUp < MAX_CYLINDERS && millis() - lastPing >= PING_EVERY_MS) {
       lastPing = millis();
@@ -795,7 +689,7 @@ bool reachEvent(int n, const MazeEvent &e) {
       bool straight = abs((l - pingL) - (r - pingR)) <= STRAIGHT_SHARE * abs((l - pingL) + (r - pingR)) / 2;
       pingL = l;
       pingR = r;
-      if (straight && !nearCorner(e, d) && cylinderCell(e, d, sonarPing())) {
+      if (straight && d < corner - CORNER_BLIND_BEFORE_MM && cylinderCell(e, d, sonarPing())) {
         halt();
         delay(moveSettleMs);
         int mm = sonarMm();
@@ -852,20 +746,26 @@ bool reachEvent(int n, const MazeEvent &e) {
       }
     }
 
-    followStep(position, d < windowStart - SLOW_DOWN_MM ? FAST_SPEED : SLOW_SPEED);
+    // Slow round corners too, the sensor reaches them ahead of the axle
+    bool fast = d < windowStart - SLOW_DOWN_MM && d < corner - SENSOR_TO_AXLE_MM - SLOW_DOWN_MM;
+    followStep(position, fast ? FAST_SPEED : SLOW_SPEED);
   }
 
   float measured = travelledMm();
   int speed = e.type == EV_GAP ? GAP_SPEED : SLOW_SPEED;
   driveStraight(toCentre, speed, !keepsMoving(e));
+  // From here on the counts are from the cell centre
+  resetCounts();
   prepareEntry(n, e, trigger, measured, how);
   return true;
 }
 
 // Looks and turns at the event, then sets up the next segment. Pings: ahead
 // on arrival, down each look side, and ahead again after the turn. A robot
-// going straight through stops for a single ping. A cylinder seen off the
-// route is fetched there and then.
+// going straight through stops for a single ping. A heading already pinged
+// along from the cell is skipped, and a robot going straight through with
+// nothing to ping does not stop. A cylinder seen off the route is fetched
+// there and then.
 bool handleEvent(int n, const MazeEvent &e) {
   segmentOffset = aheadMm;
   LogEntry pings[5];
@@ -875,10 +775,12 @@ bool handleEvent(int n, const MazeEvent &e) {
   // while driving
   bool pinging = e.type != EV_CORNER;
   float coast = 0;
+  // Going straight through with nothing to ping, so it never stops
+  bool moving = false;
 
   if (e.type != EV_END) {
     uint8_t heading = facing >= 0 ? facing : e.heading;
-    if (stopped && pinging) {
+    if (stopped && pinging && worthPinging(e.row, e.col, heading)) {
       pings[pingCount] = look(n, e.row, e.col, heading);
       if (fetchIfOffRoute(n, e, pings[pingCount++], heading, 0)) heading = turnHeading(heading, 'U');
     }
@@ -886,8 +788,8 @@ bool handleEvent(int n, const MazeEvent &e) {
     const uint8_t sides[] = {LOOK_LEFT, LOOK_RIGHT, LOOK_BACK};
     const char turns[] = {'L', 'R', 'U'};
     for (int i = 0; i < 3 && !newRoute; i++) {
-      if (!(e.looks & sides[i])) continue;
       uint8_t to = turnHeading(e.heading, turns[i]);
+      if (!(e.looks & sides[i]) || !worthPinging(e.row, e.col, to)) continue;
       turnTo(heading, to);
       heading = to;
       pings[pingCount] = look(n, e.row, e.col, heading);
@@ -901,6 +803,8 @@ bool handleEvent(int n, const MazeEvent &e) {
     if (!newRoute && (turnTo(heading, out) || e.looks)) pending.turnError = lastMoveError;
 
     if (newRoute) {
+    } else if (!stopped && !worthPinging(e.row, e.col, out)) {
+      moving = true;
     } else if (!stopped) {
       // Stand still for the ping, readings taken on the move are unreliable.
       // The distance coasted is added to the next segment below.
@@ -912,20 +816,23 @@ bool handleEvent(int n, const MazeEvent &e) {
       coast = (l + r) / 2.0 / COUNTS_PER_MM;
       pings[pingCount] = look(n, e.row, e.col, out);
       if (fetchIfOffRoute(n, e, pings[pingCount++], out, coast)) turnLeft(180, TURN_SPEED_MAZE);
-    } else if (out != e.heading && pinging) {
+    } else if (out != e.heading && pinging && worthPinging(e.row, e.col, out)) {
       pings[pingCount] = look(n, e.row, e.col, out);
       if (fetchIfOffRoute(n, e, pings[pingCount++], out, 0)) turnLeft(180, TURN_SPEED_MAZE);
     }
   }
 
   if (!LOG_ALL_PINGS || e.type != EV_CORNER) logEvent(pending);
-  printEntry(pending);
   for (int i = 0; i < pingCount; i++) {
     if (LOG_ALL_PINGS || pings[i].turnError) logEvent(pings[i]);
-    printEntry(pings[i]);
   }
   if (e.type == EV_END || newRoute) return true;
 
+  if (moving) {
+    long l, r;
+    readCounts(l, r);
+    coast = (l + r) / 2.0 / COUNTS_PER_MM;
+  }
   if (!stopped) segmentOffset = coast;
 
   if (e.type == EV_GAP) {
@@ -950,12 +857,11 @@ void setup() {
   carouselBegin();
   Serial.begin(115200);
 
-  // Plugged into a computer: only print the log. On the powerbank USB is
+  // Plugged into a computer: only send the log. On the powerbank USB is
   // never configured, so the robot drives.
   unsigned long t = millis();
   while (millis() - t < 2000) {
     if (USBDevice.configured()) {
-      logMode = true;
       return;
     }
   }
@@ -1024,8 +930,9 @@ void setup() {
 }
 
 void loop() {
+  // Reached once the run is over, or straight away when plugged into a
+  // computer. Plugging in after a run sends the log without a reset.
   static bool shown = false;
-  if (!logMode) return;
 
   if (!Serial) {
     shown = false;
@@ -1033,11 +940,11 @@ void loop() {
   }
   if (!shown) {
     delay(500);
-    printLog();
+    dumpLog();
     shown = true;
   }
   if (Serial.available()) {
     while (Serial.available()) Serial.read();
-    printLog();
+    dumpLog();
   }
 }

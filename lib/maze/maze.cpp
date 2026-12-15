@@ -355,6 +355,36 @@ static int countBits(uint8_t v) {
   return n;
 }
 
+// Whether the corner at route step i, leading into r2, c2, can be followed
+// round on the line instead of stopping to spin. That is fine where the robot
+// has already been, and on a planned route except the last corner before a
+// cylinder. A corner next to a gap always spins: into one the sensor would
+// land past the line, out of one the robot is still finding it. So does one
+// just before a junction or look on the search route, so the robot arrives
+// there straight and its pings go down the legs.
+static bool smoothCorner(int i, int n, int r, int c, uint8_t heading, char action) {
+  int r0, c0, r2, c2;
+  neighbour(r, c, (heading + 2) % 4, &r0, &c0);
+  neighbour(r, c, turnHeading(heading, action), &r2, &c2);
+  if (isGap(r0, c0) || isGap(r2, c2)) return false;
+  if (plannedCount) {
+    RouteStep end = planned[n - 1];
+    if (end.row == START_ROW && end.col == START_COL) return true;
+    for (int k = i + 1; k < n - 1; k++) {
+      if (planned[k].action != 'S') return true;
+    }
+    return false;
+  }
+  if (countBits(openSides(r2, c2, turnHeading(heading, action))) >= 2 || routeStep(i + 1).looks) return false;
+  bool here = false, next = false;
+  for (int k = 0; k < i; k++) {
+    RouteStep s = routeStep(k);
+    here = here || (s.row == r && s.col == c);
+    next = next || (s.row == r2 && s.col == c2);
+  }
+  return here && next;
+}
+
 int buildEvents(MazeEvent *events, int maxEvents) {
   int r = plannedCount ? planned[0].row : START_ROW;
   int c = plannedCount ? planned[0].col : START_COL;
@@ -379,7 +409,7 @@ int buildEvents(MazeEvent *events, int maxEvents) {
     else if (s.action == 'U') type = EV_UTURN;
     else if (countBits(open) >= 2) type = EV_JUNCTION;
     else if (s.looks) type = EV_LOOK;
-    else if (s.action == 'L' || s.action == 'R') type = EV_CORNER;
+    else if ((s.action == 'L' || s.action == 'R') && !smoothCorner(i, n, r, c, heading, s.action)) type = EV_CORNER;
     else isEvent = false;
 
     if (isEvent) {

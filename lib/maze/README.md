@@ -23,6 +23,13 @@ table from it at start-up.
 The robot pings ahead when it stops at an event, down each look side, and ahead
 again after turning. A reading clearly shorter than the distance to the wall on the
 map means a cylinder is in the way (see the `SONAR_*` constants in `maze_run.cpp`).
+It does not ping again along a heading it has already pinged from the same cell.
+
+Corners are taken on the spot, so the sensor looks straight down each leg. Where
+there is nothing left to find they are followed round on the line instead: on legs
+of the route the robot has already driven, and on routes planned during the run
+(to the last cylinder and to the exit), except the last corner before a cylinder.
+Corners next to a gap always turn on the spot.
 
 Upload the `maze_check` environment (src/calibration) and open the Serial Monitor to run the checks
 on the board.
