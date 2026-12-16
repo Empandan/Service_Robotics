@@ -65,6 +65,8 @@ const bool SENSOR_1_ON_LEFT = false;
 const int FAST_SPEED = 255;
 const int SLOW_SPEED = 210;
 const int GAP_SPEED = 180;
+// Driving up to the last cylinder, once the other two are in
+const int LAST_APPROACH_SPEED = 170;
 const int TURN_SPEED_MAZE = 220;
 // Speed rises from START_SPEED by ACCEL per second after a stop
 const int START_SPEED = 150;
@@ -434,13 +436,25 @@ int cylinderCell(const MazeEvent &e, float d, int mm) {
   return 0;
 }
 
-// Follows the line for mm and stops
-void followFor(float mm) {
+// Speed for closing in on a cylinder, gentler for the last one
+int approachSpeed() {
+  return pickedUp == MAX_CYLINDERS - 1 ? LAST_APPROACH_SPEED : SLOW_SPEED;
+}
+
+// Follows the line for mm and stops. With intoGap the line may end on the way,
+// and the rest is driven straight.
+void followFor(float mm, int speed = SLOW_SPEED, bool intoGap = false) {
   resetCounts();
   lastError = 0;
   long l = 0, r = 0;
   while ((l + r) / 2.0 / COUNTS_PER_MM < mm) {
-    followStep(qtr.readLineBlack(sensorValues), easeIn(SLOW_SPEED, mm - (l + r) / 2.0 / COUNTS_PER_MM));
+    float left = mm - (l + r) / 2.0 / COUNTS_PER_MM;
+    uint16_t position = qtr.readLineBlack(sensorValues);
+    if (intoGap && !lineSeen()) {
+      driveStraight(left, speed, true);
+      return;
+    }
+    followStep(position, easeIn(speed, left));
     readCounts(l, r);
   }
   halt();
@@ -464,6 +478,8 @@ void alignToLine() {
     int error = (int)qtr.readLineBlack(sensorValues) - 3500;
     if (!SENSOR_1_ON_LEFT) error = -error;
     if (!lineSeen() || abs(error) < ALIGN_TOLERANCE) break;
+    // On a junction or corner the side branch pulls the position over
+    if (centreBlack() && (sideBlack(true) || sideBlack(false))) break;
     // Stop once it has swung past the line
     int now = error > 0 ? 1 : -1;
     if (side && now != side) break;
@@ -490,7 +506,7 @@ void pickUp(int n, int row, int col, uint8_t heading, float expected, int mm) {
 
   // Spin close to the cylinder so the blind reverse is short
   float away = SONAR_AHEAD_MM + mm + CYLINDER_RADIUS_MM;
-  if (away > PICKUP_TURN_MM) followFor(away - PICKUP_TURN_MM);
+  if (away > PICKUP_TURN_MM) followFor(away - PICKUP_TURN_MM, approachSpeed(), isGap(row, col));
   else if (away < PICKUP_TURN_MM) backward(PICKUP_TURN_MM - away, SLOW_SPEED);
   turnLeft(180, TURN_SPEED_MAZE);
   alignToLine();
@@ -618,7 +634,7 @@ void fetch(int n, const MazeEvent &e, uint8_t dir, int code, float start) {
   // The cylinder is seen well before the spin point, so not seeing it by
   // then means it is not there
   while ((d = travelledMm()) < target - PICKUP_TURN_MM) {
-    followStep(qtr.readLineBlack(sensorValues), SLOW_SPEED);
+    followStep(qtr.readLineBlack(sensorValues), approachSpeed());
     if (millis() - lastPing < PING_EVERY_MS) continue;
     lastPing = millis();
     int p = sonarPing();
@@ -681,12 +697,16 @@ bool reachEvent(int n, const MazeEvent &e) {
     float afterCorner = cellCentre(e, e.lastCorner) - SENSOR_TO_AXLE_MM + CORNER_MARGIN_MM;
     windowStart = max(windowStart, afterCorner);
   }
+  // With two in and the known one left, the planned route ends at the cylinder
+  bool lastApproach = e.type == EV_END && pickedUp == MAX_CYLINDERS - 1 && !knownTaken;
   float toCentre = 0;
   How how;
   unsigned long lastPing = 0;
   long pingL = 0, pingR = 0;
   float lineEndMin = e.type == EV_GAP ? min(LINE_END_MIN_MM, trigger / 2) : LINE_END_MIN_MM;
   float corner = nextCorner(e, 0);
+  // The gap is crossed without pings, so there is a last one where the line ends
+  bool gapPing = e.type == EV_GAP;
 
   while (true) {
     uint16_t position = qtr.readLineBlack(sensorValues);
@@ -694,14 +714,16 @@ bool reachEvent(int n, const MazeEvent &e) {
     bool inWindow = d >= windowStart;
     if (d >= corner + CORNER_BLIND_AFTER_MM) corner = nextCorner(e, d);
 
-    if (pickedUp < MAX_CYLINDERS && millis() - lastPing >= PING_EVERY_MS) {
+    bool lastChance = gapPing && !lineSeen() && inWindow && d >= lineEndMin;
+    if (lastChance) gapPing = false;
+    if (pickedUp < MAX_CYLINDERS && (lastChance || millis() - lastPing >= PING_EVERY_MS)) {
       lastPing = millis();
       long l, r;
       readCounts(l, r);
       bool straight = abs((l - pingL) - (r - pingR)) <= STRAIGHT_SHARE * abs((l - pingL) + (r - pingR)) / 2;
       pingL = l;
       pingR = r;
-      if (straight && d < corner - CORNER_BLIND_BEFORE_MM && cylinderCell(e, d, sonarPing())) {
+      if ((straight || lastChance) && d < corner - CORNER_BLIND_BEFORE_MM && cylinderCell(e, d, sonarPing())) {
         halt();
         delay(moveSettleMs);
         int mm = sonarMm();
@@ -760,7 +782,7 @@ bool reachEvent(int n, const MazeEvent &e) {
 
     // Slow round corners too, the sensor reaches them ahead of the axle
     bool fast = d < windowStart - SLOW_DOWN_MM && d < corner - SENSOR_TO_AXLE_MM - SLOW_DOWN_MM;
-    followStep(position, fast ? FAST_SPEED : SLOW_SPEED);
+    followStep(position, lastApproach ? LAST_APPROACH_SPEED : fast ? FAST_SPEED : SLOW_SPEED);
   }
 
   float measured = travelledMm();
@@ -886,6 +908,11 @@ void setup() {
     return;
   }
   eventCount = buildEvents(events, MAX_EVENTS);
+  // The route only sees the dead end r5c3 from two cells away, which can miss
+  // a cylinder there. Look into it from r5c4 as well, arriving facing north.
+  for (int i = 0; i < eventCount; i++) {
+    if (events[i].row == 5 && events[i].col == 4) events[i].looks |= LOOK_LEFT;
+  }
 
   qtr.setTypeAnalog();
   qtr.setSensorPins(sensorPins, SensorCount);

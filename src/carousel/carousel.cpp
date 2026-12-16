@@ -16,7 +16,7 @@ int runUs = 1600;  // above STOP_US turns one way, below it the other
 // tuning.
 const int MOVES = 4;
 const int DEGREES_OF[MOVES] = {60, 120, 120, 60};
-int stepMs[MOVES] = {300, 570, 605, 355};
+int stepMs[MOVES] = {300, 570, 595, 355};
 int next = 0;
 
 Servo servo;
